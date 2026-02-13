@@ -10,6 +10,8 @@ static float map(float x, float in_min, float in_max, float out_min, float out_m
     return out_min + (x - in_min) * ((out_max - out_min) / (in_max - in_min));
 }
 
+//objective: change this to accept a list of movements or a coordinate system to aim to or both depending on the code generated
+//it may be better to see if I can recieve a coordinate and if so that will work perfectly with this
 static bool set_pitch_range(KinematicsObjectTypeDef* self, VectorObjectTypeDef* vector, float alpha1, float alpha2)
 {
 	float inc; // Step direction (either +1 degree or -1 degree)
