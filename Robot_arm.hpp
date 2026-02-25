@@ -96,7 +96,18 @@ typedef struct
 	ActionGroupHandleTypeDef action_group;
 }RobotArmHandleTypeDef;
 
+typedef struct{
+    float pitch_samples[5];     // e.g. {-60, -45, -30, -15, 0}
+    int   num_pitch;
 
+    int elbow_branches[2];      // {-1, +1}
+    int num_elbow;
+
+    float xy_offsets[4][2];     // small (dx,dy) offsets
+    int num_offsets;
+
+    float roll_angle;           // fixed or small set
+}GraspPolicy;
 
 class LeArm_t{
     public:
@@ -129,13 +140,20 @@ class LeArm_t{
         /* Servo position reading (based on pwm servo) */
         uint16_t knot_read(uint8_t id);
 
+        void execute_joint_trajectory(const JointState* path, int N, uint32_t ms_per_step);
 // #if (SERVO_TYPE == TYPE_PWM_SERVO)
         /* Determine whether the servo movement is completed (bus servo cannot use this function) */
         bool knot_finish(uint8_t id);
 // #else
+        bool LeArm_t::candidateGenerator(float x, float y, float z, const GraspPolicy &policy, std::vector<JointState> &candidates);
+
+        bool isCollision(const JointState q);
+
         void serial_servo_offset_init(void);
 // #endif
-
+        void execute_joint_state(const JointState &q, uint32_t time);
+        
+        bool solve_ik(float x, float y, float z, float pitch, float min_pitch, float max_pitch, JointState* out);
         /* Action group control interface */
         void action_group_reset(void);
         void action_group_stop(void);
