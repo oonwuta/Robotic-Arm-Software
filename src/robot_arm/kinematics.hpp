@@ -91,7 +91,7 @@ void kinematics_init(KinematicsObjectTypeDef* self);
  * @return K_OK There is a solution
  *INVAILD No solution
  */
-uint8_t ikine(KinematicsObjectTypeDef* self);
+uint8_t ikine(KinematicsObjectTypeDef* self, bool elbow = false);
 
 /**
  * @brief Forward kinematics solution

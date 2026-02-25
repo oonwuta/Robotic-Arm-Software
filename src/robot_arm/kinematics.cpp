@@ -50,7 +50,7 @@ VectorObjectTypeDef fkine(float knot1_theta, float knot2_theta, float knot3_thet
  */
 
 //may need a youtube video on how to do this because i dont get how these variables are used off rip ;(
-uint8_t ikine(KinematicsObjectTypeDef* self)
+uint8_t ikine(KinematicsObjectTypeDef* self, bool elbow)
 {
 	// a,b,c,d are intermediate triangle values used for planar 2-link IK
 	// length is XY-plane distance from origin to target
@@ -95,7 +95,7 @@ uint8_t ikine(KinematicsObjectTypeDef* self)
 	// sin = -sqrt(1 - cos^2) gives the negative branch.
 	// (Other branch would be +sqrt => elbow-up solution.)
 	sin_knot2 = -sqrt(1 - (cos_knot2 * cos_knot2));
-
+	sin_knot2 = elbow? sin_knot2 * -1 : sin_knot2;
 	// Elbow joint angle in radians from atan2(sin, cos)
 	knots[2].rad = atan2(sin_knot2, cos_knot2);
 	knots[2].theta = rad2theta(knots[2].rad);

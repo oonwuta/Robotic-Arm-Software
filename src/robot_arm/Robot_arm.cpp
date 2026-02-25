@@ -1,5 +1,6 @@
 #include "./../../Robot_arm.hpp"  // Include the robot arm class/types (servos, flash, kinematics, constants)
-
+#include "MotionTypes.hpp"
+#include <vector>
 /* Used to save the total number of action frames in existing action groups. */
 uint8_t af_sum[ACTION_GROUP_MAX_NUM];	// For each action group slot, store how many frames it contains (0 = empty)
 
@@ -12,7 +13,7 @@ static float map(float x, float in_min, float in_max, float out_min, float out_m
 
 //objective: change this to accept a list of movements or a coordinate system to aim to or both depending on the code generated
 //it may be better to see if I can recieve a coordinate and if so that will work perfectly with this
-static bool set_pitch_range(KinematicsObjectTypeDef* self, VectorObjectTypeDef* vector, float alpha1, float alpha2)
+static bool set_pitch_range(KinematicsObjectTypeDef* self, VectorObjectTypeDef* vector, float alpha1, float alpha2, bool elbow)
 {
 	float inc; // Step direction (either +1 degree or -1 degree)
 
@@ -32,13 +33,14 @@ static bool set_pitch_range(KinematicsObjectTypeDef* self, VectorObjectTypeDef* 
 	{
 		// ikine(self) tries to solve inverse kinematics for the current alpha and vector
 		// If successful, we found a valid joint configuration.
-		if (ikine(self) == K_OK)
+		if (ikine(self, elbow) == K_OK)
 		{
 			return true; // Found a working pitch in that range
 		}
 	}
 	return false; // No IK solution found anywhere in the swept pitch range
 }
+
 
 void LeArm_t::theta2servo(KinematicsObjectTypeDef* self, float time)
 {
@@ -95,10 +97,10 @@ uint8_t LeArm_t::coordinate_set(float target_x,float target_y,float target_z,
 	vector.z = target_z;
 	
 	// Try to find any valid alpha between pitch and min_pitch
-	result1_state = set_pitch_range(&kinematics_result1, &vector, pitch, min_pitch);
+	result1_state = set_pitch_range(&kinematics_result1, &vector, pitch, min_pitch, false);
 
 	// Try to find any valid alpha between pitch and max_pitch
-	result2_state = set_pitch_range(&kinematics_result2, &vector, pitch, max_pitch);
+	result2_state = set_pitch_range(&kinematics_result2, &vector, pitch, max_pitch, false);
 	
 	if (result1_state)
 	{
@@ -652,7 +654,8 @@ void LeArm_t::reset(uint32_t time)
 	// Move all servos to a defined "home" pose.
 	// For PWM: uses predefined duty constants.
 	// For bus: uses fixed numeric positions.
-	if(servo_type == 0){
+	execute_joint_state(JOINTHOME, time);
+	/*if(servo_type == 0){
 		knot_run(6, SERVO6_RESET_DUTY, time);
 		knot_run(5, SERVO5_RESET_DUTY, time);
 		knot_run(4, SERVO4_RESET_DUTY, time);
@@ -666,8 +669,159 @@ void LeArm_t::reset(uint32_t time)
 		knot_run(3, 177, time);
 		knot_run(2, 500, time);
 		knot_run(1, 226, time);
+	}*/
+}
+
+void LeArm_t::execute_joint_state(const JointState &q, uint32_t time)
+{
+
+	float servo_angle[4];
+
+    // Convert joint angles (theta) -> servo angles (degrees), same as theta2servo()
+    servo_angle[0] = 90.0f + q.theta[0];
+    servo_angle[1] = 180.0f - q.theta[1];
+    servo_angle[2] = 90.0f + q.theta[2];
+    servo_angle[3] = 90.0f + q.theta[3];
+
+	// Send targets to either PWM servos OR bus servos depending on servo_type
+	for (uint8_t i = 0; i < 4; i++)
+	{
+		// servo_type == 0 means PWM servo
+		if(servo_type == 0){
+			// Command PWM servo channel i to angle target_angle[i] over `time`
+    		pwmservo_obj.set_angle(i, servo_angle[i], time);
+		}
+		else{
+			// Bus servo expects a "position" pulse/units rather than degrees.
+			// Map 0..180 degrees into roughly 125..875 (device-specific range).
+			servo_angle[i] = map(servo_angle[i], 0, 180, 125, 875);
+
+			// Note: bus servo IDs here are 6-i (so joint0->6, joint1->5, etc.)
+			busservo_obj.set_position(6-i, servo_angle[i], time);
+		}
 	}
 }
+
+
+
+bool LeArm_t::solve_ik(float x, float y, float z, float pitch, float min_pitch, float max_pitch, bool elbow, JointState* out)	
+{
+	if (!out) return false;
+
+    KinematicsObjectTypeDef r1 = {0}, r2 = {0};
+    VectorObjectTypeDef v;
+    v.x = x;
+    v.y = y;
+    v.z = z;
+
+    bool ok1 = set_pitch_range(&r1, &v, pitch, min_pitch, elbow);
+    bool ok2 = set_pitch_range(&r2, &v, pitch, max_pitch, elbow);
+
+    if (!ok1 && !ok2) return false;
+
+    // Choose best result (closest alpha to requested pitch)
+    KinematicsObjectTypeDef* best = nullptr;
+    if (ok1 && ok2) {
+        best = (fabsf(r2.alpha - pitch) < fabsf(r1.alpha - pitch)) ? &r2 : &r1;
+    } else {
+        best = ok1 ? &r1 : &r2;
+    }
+
+    for (uint8_t i = 0; i < 4; i++) {
+        out->theta[i] = best->knot[i].theta;
+    }
+	out->pitchused = best->alpha;
+	return true; // Command issued successfully
+}
+
+bool LeArm_t::candidateGenerator(float x, float y, float z, const GraspPolicy &policy, std::vector<JointState> &candidates)
+{
+	candidates.clear();
+    candidates.reserve(10);
+	for(int i = 0; i < policy.num_pitch; i++)
+	{
+		for(int j = 0; j < policy.num_elbow; j++)
+		{
+			for(int k = 0; k < policy.num_offsets; k++)
+			{
+				JointState temp;
+				if (solve_ik(x + policy.xy_offsets[k][0], y + policy.xy_offsets[k][1], z, policy.pitch_samples[i], policy.pitch_samples[i] - 15, policy.pitch_samples[i] + 15, policy.elbow_branches[j], &temp))
+				{
+					candidates.push_back(q);
+
+					if(candidates.size() >= 10)
+						return true;
+				}
+			}
+		}
+	}
+	return !candidates.empty();
+}
+
+bool isCollision(const JointState *q)
+{
+	if (q.theta[0] > MAX_KNOT3_ANGLE || q.theta[0] < MIN_KNOT3_ANGLE) return true;
+    if (q.theta[1] > MAX_KNOT4_ANGLE || q.theta[1] < MIN_KNOT4_ANGLE) return true;
+    if (q.theta[2] > MAX_KNOT5_ANGLE || q.theta[2] < MIN_KNOT5_ANGLE) return true;
+    if (q.theta[3] > MAX_KNOT6_ANGLE || q.theta[3] < MIN_KNOT6_ANGLE) return true;
+
+    // Gripper / pitch constraints
+    if (q.claw > MAX_OPEN_ANGLE || q.claw < MIN_OPEN_ANGLE) return true;
+
+	VectorObjectTypeDef ee = fkine(q.theta[0], q.theta[1], q.theta[2], q.theta[3]);
+
+    const float Z_TABLE  = 0.0f;   //tune
+    const float Z_MARGIN = 1.50f;
+    const float Z_MAX    = 30.0f;  // tune
+    const float R_MAX    = 25.0f;  // tune
+    const float R_MIN    = 4.0f;   // optional keep-out near base
+
+    float r = sqrtf(ee.x*ee.x + ee.y*ee.y);
+
+    if (ee.z < Z_TABLE + Z_MARGIN) return true;
+    if (ee.z > Z_MAX) return true;
+    if (r > R_MAX) return true;
+    if (r < R_MIN) return true;
+
+	return false;
+}
+
+void execute_joint_trajectory(const JointState* path, int N, uint32_t ms_per_step)
+{
+	float target_angle[4] = {0}; // Servo target angles for joints 0..3
+
+	// Convert solved joint angles (theta) into servo angles.
+	// These offsets/inversions are specific to the mechanical linkage and servo orientation.
+	
+
+	for(int i = 0; i < N; i++)
+	{
+		       // Joint3 centered at 90
+		target_angle[0] = 90.0f + path[i].theta[0];        // Joint0 centered at 90
+		target_angle[1] = 180.0f - path[i].theta[1];       // Joint1 inverted
+		target_angle[2] = 90.0f + path[i].theta[2];        // Joint2 centered at 90
+		target_angle[3] = 90.0f + path[i].theta[3];
+		// Send targets to either PWM servos OR bus servos depending on servo_type
+		for (uint8_t j = 0; j < 4; j++)
+		{
+			// servo_type == 0 means PWM servo
+			if(servo_type == 0){
+			// Command PWM servo channel i to angle target_angle[i] over `time`
+    		pwmservo_obj.set_angle(j, target_angle[j], ms_per_step);
+			}
+			else{
+				// Bus servo expects a "position" pulse/units rather than degrees.
+				// Map 0..180 degrees into roughly 125..875 (device-specific range).
+				target_angle[j] = map(target_angle[j], 0, 180, 125, 875);
+
+				// Note: bus servo IDs here are 6-i (so joint0->6, joint1->5, etc.)
+				busservo_obj.set_position(6-j, target_angle[j], ms_per_step);
+			}
+		}
+		delay(ms_per_step);
+	}
+}
+
 
 int8_t LeArm_t::offset_read(uint8_t id)
 {
